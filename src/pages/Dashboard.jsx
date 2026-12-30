@@ -12,11 +12,12 @@ function mean(arr) {
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
 
+// values: oldest → newest
 function trend(values, higherIsBetter) {
   if (values.length < 6) return null;
   const mid = Math.floor(values.length / 2);
-  const r = mean(values.slice(0, mid));
-  const o = mean(values.slice(mid));
+  const o = mean(values.slice(0, mid));
+  const r = mean(values.slice(mid));
   if (r == null || o == null || Math.abs(r - o) < 0.3) return null;
   return higherIsBetter ? r > o : r < o;
 }
@@ -109,12 +110,27 @@ function ScoreTrendChart({ data, startDate, endDate }) {
 }
 
 const PERIOD_MONTHS = { '6m': 6, '12m': 12, '24m': 24 };
+const PERIOD_KEY = 'handi0_dashboard_period';
+
+function loadPeriod() {
+  try {
+    const saved = localStorage.getItem(PERIOD_KEY);
+    return PERIOD_MONTHS[saved] ? saved : '6m';
+  } catch {
+    return '6m';
+  }
+}
 
 export default function Dashboard() {
   const { profile, profileLoading, rounds, roundsLoading, hasLoaded, upcomingRound, deleteUpcomingRound } = useData();
-  const [period, setPeriod] = useState('6m');
+  const [period, setPeriod] = useState(loadPeriod);
   const [showUpcomingModal, setShowUpcomingModal] = useState(false);
   const [trendModal, setTrendModal] = useState(null);
+
+  const changePeriod = (p) => {
+    setPeriod(p);
+    try { localStorage.setItem(PERIOD_KEY, p); } catch { /* storage unavailable */ }
+  };
 
   if (!hasLoaded && (profileLoading || roundsLoading)) return <LoadingSpinner />;
 
@@ -124,35 +140,34 @@ export default function Dashboard() {
   const handicapIndex = computeHandicapIndex(rounds) ?? profile?.handicapIndex;
   const expMonths = golfExperienceMonths(profile?.golfStartDate);
 
-  const scores = rounds.map((r) => Number(r.totalScore)).filter(Boolean);
+  // Every stat below (except Handicap Index and Exp.) uses the selected period
+  const periodMonths = PERIOD_MONTHS[period];
+  const cutoff = new Date();
+  cutoff.setMonth(cutoff.getMonth() - periodMonths);
+  const cutoffStr = cutoff.toISOString().slice(0, 10);
+  const periodRounds = rounds.filter((r) => r.date >= cutoffStr);
+
+  const chartData = periodRounds
+    .filter((r) => Number(r.totalScore))
+    .map((r) => ({ date: r.date, score: Number(r.totalScore) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const scores = chartData.map((d) => d.score);
   const bestScore = scores.length ? Math.min(...scores) : null;
+  const avgGross = scores.length ? Math.round(mean(scores)) : null;
 
-  // Avg. stats: last 6 months only
-  const sixMoCutoff = new Date();
-  sixMoCutoff.setMonth(sixMoCutoff.getMonth() - 6);
-  const sixMoStr = sixMoCutoff.toISOString().slice(0, 10);
-  const recentRounds = rounds.filter((r) => r.date >= sixMoStr);
-
-  const recentScores = recentRounds.map((r) => Number(r.totalScore)).filter(Boolean);
-  const avgScore = recentScores.length ? Math.round(mean(recentScores)) : null;
-
-  const last20 = [...rounds].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20);
-  const last20Scores = last20.map((r) => Number(r.totalScore)).filter(Boolean);
-  const avgGross = last20Scores.length ? Math.round(mean(last20Scores)) : null;
-
-  const driveData = recentRounds
+  const driveData = periodRounds
     .filter((r) => r.longestDriveMeter)
     .map((r) => ({ date: r.date, score: Number(r.longestDriveMeter) }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const lostData = recentRounds
+  const lostData = periodRounds
     .filter((r) => r.lostBalls != null && r.lostBalls !== '')
     .map((r) => ({ date: r.date, score: Number(r.lostBalls) }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const girData = recentRounds
+  const girData = periodRounds
     .filter((r) => r.avgGir)
     .map((r) => ({ date: r.date, score: Number(r.avgGir) }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const puttsData = recentRounds
+  const puttsData = periodRounds
     .map((r) => {
       const hv = Object.values(r.holes || {}).filter((h) => h?.putts);
       const val = hv.length >= 9 ? hv.reduce((a, h) => a + Number(h.putts || 0), 0) : null;
@@ -171,16 +186,6 @@ export default function Dashboard() {
   const mGir = mean(girVals);
   const mPutts = mean(puttsVals);
 
-  // Chart: filter by selected period, date-positioned
-  const cutoff = new Date();
-  cutoff.setMonth(cutoff.getMonth() - PERIOD_MONTHS[period]);
-  const cutoffStr = cutoff.toISOString().slice(0, 10);
-
-  const chartData = [...rounds]
-    .filter((r) => r.totalScore && r.date && r.date >= cutoffStr)
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .map((r) => ({ date: r.date, score: Number(r.totalScore) }));
-
   return (
     <div className="flex flex-col gap-4">
       {/* Upcoming Round slot */}
@@ -197,6 +202,23 @@ export default function Dashboard() {
         />
       )}
 
+      {/* Period selector — applies to all stats and charts below */}
+      <div className="flex gap-1">
+        {Object.keys(PERIOD_MONTHS).map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => changePeriod(p)}
+            className={`flex-1 text-xs min-h-[44px] rounded-lg font-semibold transition-colors ${
+              period === p ? 'btn-glass' : ''
+            }`}
+            style={period !== p ? { color: 'var(--text-secondary)', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.09)' } : {}}
+          >
+            {PERIOD_MONTHS[p]} Months
+          </button>
+        ))}
+      </div>
+
       {/* Handicap + Avg. Gross cards */}
       <div className="flex gap-2">
         <div className="glass-card text-center py-5 flex-1 min-w-0">
@@ -206,9 +228,9 @@ export default function Dashboard() {
           <p className="text-5xl font-black mt-2" style={{ color: 'var(--text-primary)' }}>
             {handicapIndex != null ? handicapIndex : '—'}
           </p>
-          {handicapIndex == null && (
-            <p className="text-[10px] mt-1" style={{ color: 'var(--text-secondary)' }}>8+ rounds to unlock</p>
-          )}
+          <p className="text-[10px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+            {handicapIndex != null ? 'WHS · Last 20 rounds' : '8+ rounds to unlock'}
+          </p>
         </div>
         <div className="glass-card text-center py-5 flex-1 min-w-0">
           <p className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>
@@ -218,17 +240,18 @@ export default function Dashboard() {
             {avgGross != null ? avgGross : '—'}
           </p>
           <p className="text-[10px] mt-1" style={{ color: 'var(--text-secondary)' }}>
-            {last20Scores.length > 0 ? `Last ${last20Scores.length} rounds` : 'No rounds yet'}
+            {scores.length > 0 ? `Last ${periodMonths} months` : 'No rounds in period'}
           </p>
         </div>
       </div>
 
-      {/* Stats grid — 4×2 */}
-      <div className="grid grid-cols-4 gap-2">
+      {/* Stats grid */}
+      <div className="grid grid-cols-3 gap-2">
         <StatCard label={`Exp.\n(months)`} value={expMonths} />
-        <StatCard label="Rounds" value={rounds.length} />
+        <StatCard label="Rounds" value={periodRounds.length} />
         <StatCard label="Best Score" value={bestScore} />
-        <StatCard label="Avg. Score" value={avgScore} />
+      </div>
+      <div className="grid grid-cols-4 gap-2">
         <StatCard
           label="Avg. Driver (m)"
           value={mDrive != null ? Math.round(mDrive) : null}
@@ -257,27 +280,9 @@ export default function Dashboard() {
 
       {/* Score Trend chart */}
       <div>
-        <p className="text-[10px] text-right mb-1" style={{ color: 'var(--text-secondary)' }}>
-          * Avg. values based on last 6 months
-        </p>
         <p className="text-xs font-bold uppercase tracking-widest mb-2" style={{ color: 'var(--text-secondary)' }}>
           Cumulative Trends
         </p>
-        <div className="flex gap-1 mb-2">
-          {['6m', '12m', '24m'].map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setPeriod(p)}
-              className={`flex-1 text-xs py-1.5 rounded-lg font-semibold transition-colors ${
-                period === p ? 'btn-glass' : ''
-              }`}
-              style={period !== p ? { color: 'var(--text-secondary)', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.09)' } : {}}
-            >
-              {p === '6m' ? '6 Months' : p === '12m' ? '12 Months' : '24 Months'}
-            </button>
-          ))}
-        </div>
         <Card className="py-3 px-2">
           <p className="text-[10px] font-bold uppercase tracking-widest text-center mb-2" style={{ color: 'var(--text-secondary)' }}>
             Score Trend
@@ -320,14 +325,14 @@ export default function Dashboard() {
               >✕</button>
             </div>
             {trendModal.data.length >= 2 ? (
-              <ScoreTrendChart data={trendModal.data} startDate={sixMoStr} endDate={todayStr} />
+              <ScoreTrendChart data={trendModal.data} startDate={cutoffStr} endDate={todayStr} />
             ) : (
               <p className="text-center text-sm py-10" style={{ color: 'var(--text-secondary)' }}>
-                Not enough data in last 6 months
+                Not enough data in last {periodMonths} months
               </p>
             )}
             <p className="text-[10px] text-center mt-2" style={{ color: 'var(--text-secondary)' }}>
-              * Last 6 months
+              * Last {periodMonths} months
             </p>
           </div>
         </div>
